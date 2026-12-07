@@ -39,6 +39,8 @@ import { PencilDock } from './PencilDock';
 import { ReaderSidebar } from './ReaderSidebar';
 import { SelectionToolbar } from './SelectionToolbar';
 
+const EMPTY_STROKES: Stroke[] = [];
+
 interface ReaderViewProps {
   book: BookRecord;
   initialMode?: ReaderMode;
@@ -111,7 +113,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [penWidth, setPenWidth] = useState<number>(3);
   const [applePencilOnly, setApplePencilOnly] = useState<boolean>(false);
 
-  // Load PDF document & persisted annotations
+  const initialPageRef = useRef(book.currentPage);
+
+  // Load PDF document & persisted annotations (once per book.id)
   useEffect(() => {
     let cancelled = false;
     setLoadingPdf(true);
@@ -136,10 +140,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (!cancelled) setOutline(toc);
 
         // Scroll to last read page if > 1
-        if (book.currentPage > 1 && book.currentPage <= doc.numPages) {
+        const startPage = initialPageRef.current;
+        if (startPage > 1 && startPage <= doc.numPages) {
           setTimeout(() => {
             const target = scrollContainerRef.current?.querySelector(
-              `[data-page-number="${book.currentPage}"]`
+              `[data-page-number="${startPage}"]`
             );
             target?.scrollIntoView({ behavior: 'auto', block: 'start' });
           }, 150);
@@ -158,19 +163,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [book.id, book.data, book.currentPage]);
+  }, [book.id, book.data]);
 
-  // Persist currentPage changes
+  // Quietly persist currentPage changes in IndexedDB without re-rendering parent App
   useEffect(() => {
     const timer = setTimeout(() => {
       updateBookMeta(book.id, {
         currentPage,
         totalPages,
         lastOpenedAt: Date.now(),
-      }).then(onBookMetaUpdated);
-    }, 450);
+      });
+    }, 700);
     return () => clearTimeout(timer);
-  }, [book.id, currentPage, totalPages, onBookMetaUpdated]);
+  }, [book.id, currentPage, totalPages]);
+
+  // Stable callbacks so PdfPage (React.memo) never re-renders or resets IntersectionObservers on scroll
+  const handlePageVisible = useCallback((p: number) => {
+    setCurrentPage(p);
+  }, []);
+
+  const handleAutoSwitchDraw = useCallback(() => {
+    setMode('draw');
+  }, []);
 
   // Listen for native text selection in 'read' mode
   useEffect(() => {
@@ -589,7 +603,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   mode={mode}
                   activeWordId={activeWord?.wordId || null}
                   selectedParagraphIds={selectedParagraphIds}
-                  strokes={annotations[pageNum] || []}
+                  strokes={annotations[pageNum] ?? EMPTY_STROKES}
                   penTool={penTool}
                   penColor={penColor}
                   penWidth={penWidth}
@@ -600,8 +614,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onRegionTextExtracted={handleRegionTextExtracted}
                   onAddStroke={handleAddStroke}
                   onEraseStroke={handleEraseStroke}
-                  onAutoSwitchDraw={() => setMode('draw')}
-                  onVisible={(p) => setCurrentPage(p)}
+                  onAutoSwitchDraw={handleAutoSwitchDraw}
+                  onVisible={handlePageVisible}
                 />
               ))}
             </div>

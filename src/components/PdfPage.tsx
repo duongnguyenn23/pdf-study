@@ -36,7 +36,7 @@ interface PdfPageProps {
   onVisible?: (pageNumber: number) => void;
 }
 
-export const PdfPage: React.FC<PdfPageProps> = ({
+const PdfPageInner: React.FC<PdfPageProps> = ({
   bookId,
   pdf,
   pageNumber,
@@ -84,8 +84,17 @@ export const PdfPage: React.FC<PdfPageProps> = ({
   const [regionScanning, setRegionScanning] = useState(false);
 
   const lastOcrTokenRef = useRef(forceOcrToken);
+  const activeRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const textLoadedRef = useRef(false);
 
-  // Lazy load when near viewport + notify parent when visible
+  // Reset textLoaded cache if book or page changes
+  useEffect(() => {
+    textLoadedRef.current = false;
+  }, [bookId, pageNumber]);
+
+  // Bi-directional viewport observer:
+  // - Mounts & renders when within 900px of viewport
+  // - Unloads canvas GPU memory when scrolled far away (prevents iPad Safari 384MB canvas crash!)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -93,12 +102,10 @@ export const PdfPage: React.FC<PdfPageProps> = ({
     const loadObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setIsInView(true);
-          }
+          setIsInView(entry.isIntersecting);
         }
       },
-      { rootMargin: '600px 0px' }
+      { rootMargin: '900px 0px' }
     );
     loadObserver.observe(el);
 
@@ -120,6 +127,17 @@ export const PdfPage: React.FC<PdfPageProps> = ({
     };
   }, [pageNumber, onVisible]);
 
+  // Update placeholder height cleanly when scale changes while off-screen
+  useEffect(() => {
+    if (!isInView) {
+      setPageSize((prev) => {
+        const aspect = prev.height / Math.max(1, prev.width);
+        const w = Math.round(595 * scale);
+        return { width: w, height: Math.round(w * aspect) };
+      });
+    }
+  }, [scale, isInView]);
+
   const executeOcr = useCallback(async () => {
     setOcrStatus('running');
     try {
@@ -135,14 +153,46 @@ export const PdfPage: React.FC<PdfPageProps> = ({
     }
   }, [bookId, pdf, pageNumber]);
 
-  // Render PDF canvas
+  // Render PDF canvas with fast-scroll debounce, safe task cancellation, and GPU cleanup
   useEffect(() => {
-    if (!isInView) return;
+    const canvas = canvasRef.current;
+
+    // Immediately release GPU canvas memory when page scrolls far off-screen
+    if (!isInView) {
+      if (activeRenderTaskRef.current) {
+        try {
+          activeRenderTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+        activeRenderTaskRef.current = null;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      setRendered(false);
+      return;
+    }
 
     let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
 
-    async function renderCanvas() {
+    // Small debounce (85ms) so flicking rapidly past 50+ pages skips intermediate pages completely!
+    const debounceTimer = window.setTimeout(async () => {
+      if (cancelled) return;
+
+      // Cancel and wait for any previous in-flight render on this same canvas
+      if (activeRenderTaskRef.current) {
+        try {
+          activeRenderTaskRef.current.cancel();
+          await activeRenderTaskRef.current.promise.catch(() => {});
+        } catch {
+          // ignore
+        }
+        activeRenderTaskRef.current = null;
+      }
+      if (cancelled) return;
+
       try {
         const page = await pdf.getPage(pageNumber);
         if (cancelled) return;
@@ -152,34 +202,40 @@ export const PdfPage: React.FC<PdfPageProps> = ({
         const height = Math.floor(viewport.height);
         setPageSize({ width, height });
 
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          canvas.width = Math.floor(width * dpr);
-          canvas.height = Math.floor(height * dpr);
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, width, height);
-            renderTask = page.render({ canvas, canvasContext: ctx, viewport });
-            await renderTask.promise;
-          }
+        const targetCanvas = canvasRef.current;
+        if (!targetCanvas || cancelled) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        targetCanvas.width = Math.floor(width * dpr);
+        targetCanvas.height = Math.floor(height * dpr);
+        const ctx = targetCanvas.getContext('2d');
+        if (!ctx || cancelled) return;
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+
+        const task = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport });
+        activeRenderTaskRef.current = task;
+        await task.promise;
+
+        if (activeRenderTaskRef.current === task) {
+          activeRenderTaskRef.current = null;
         }
         if (!cancelled) setRendered(true);
       } catch (err) {
-        if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
+        const name = (err as { name?: string })?.name;
+        if (name !== 'RenderingCancelledException' && !cancelled) {
           console.error(`Error rendering page ${pageNumber}:`, err);
         }
       }
-    }
-
-    renderCanvas();
+    }, 85);
 
     return () => {
       cancelled = true;
-      if (renderTask) {
+      window.clearTimeout(debounceTimer);
+      if (activeRenderTaskRef.current) {
         try {
-          renderTask.cancel();
+          activeRenderTaskRef.current.cancel();
         } catch {
           // ignore
         }
@@ -187,18 +243,20 @@ export const PdfPage: React.FC<PdfPageProps> = ({
     };
   }, [pdf, pageNumber, scale, isInView]);
 
-  // Extract text once per page (independent of zoom scale since coordinates are normalized 0..1!)
+  // Extract text once per page (debounced so fast scrolling never floods pdf.js or IndexedDB)
   useEffect(() => {
-    if (!isInView) return;
+    if (!isInView || textLoadedRef.current) return;
 
     let cancelled = false;
 
-    async function loadTextLayer() {
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
       try {
         // 1. Check cached OCR in IndexedDB first
         const cachedOcr = await getPageOcrCache(bookId, pageNumber);
         if (cancelled) return;
         if (cachedOcr && cachedOcr.words.length > 0) {
+          textLoadedRef.current = true;
           setWords(cachedOcr.words);
           setParagraphs(cachedOcr.paragraphs);
           setTextSource('ocr');
@@ -212,21 +270,20 @@ export const PdfPage: React.FC<PdfPageProps> = ({
         const extracted = await extractPageTextData(page);
         if (cancelled) return;
 
+        textLoadedRef.current = true;
         setWords(extracted.words);
         setParagraphs(extracted.paragraphs);
         setTextSource('pdf');
-        // Note: Auto full-page OCR on scroll is intentionally disabled for smooth iPad performance.
-        // Users can tap any word on an image page (fast local strip OCR), drag-select a box,
-        // or press "Quét OCR" in the top bar for full-page cached OCR.
       } catch (err) {
-        console.error(`Text extraction failed on page ${pageNumber}:`, err);
+        if (!cancelled) {
+          console.error(`Text extraction failed on page ${pageNumber}:`, err);
+        }
       }
-    }
-
-    loadTextLayer();
+    }, 140);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [bookId, pdf, pageNumber, isInView]);
 
@@ -493,19 +550,21 @@ export const PdfPage: React.FC<PdfPageProps> = ({
         </div>
       )}
 
-      {/* 4. Apple Pencil / Stylus Annotation Layer */}
-      <AnnotationCanvas
-        width={pageSize.width}
-        height={pageSize.height}
-        strokes={strokes}
-        activeTool={penTool}
-        color={penColor}
-        strokeWidthPx={penWidth}
-        isDrawMode={mode === 'draw'}
-        applePencilOnly={applePencilOnly}
-        onAddStroke={(stroke) => onAddStroke(pageNumber, stroke)}
-        onEraseStroke={(strokeId) => onEraseStroke(pageNumber, strokeId)}
-      />
+      {/* 4. Apple Pencil / Stylus Annotation Layer (only mounted when in view & needed) */}
+      {isInView && (strokes.length > 0 || mode === 'draw') && (
+        <AnnotationCanvas
+          width={pageSize.width}
+          height={pageSize.height}
+          strokes={strokes}
+          activeTool={penTool}
+          color={penColor}
+          strokeWidthPx={penWidth}
+          isDrawMode={mode === 'draw'}
+          applePencilOnly={applePencilOnly}
+          onAddStroke={(stroke) => onAddStroke(pageNumber, stroke)}
+          onEraseStroke={(strokeId) => onEraseStroke(pageNumber, strokeId)}
+        />
+      )}
 
       {/* Page number & OCR badge */}
       <div className="pointer-events-none absolute bottom-2 right-2.5 z-30 flex items-center gap-1.5">
@@ -522,3 +581,5 @@ export const PdfPage: React.FC<PdfPageProps> = ({
     </div>
   );
 };
+
+export const PdfPage = React.memo(PdfPageInner);

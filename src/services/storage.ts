@@ -19,8 +19,12 @@ const STORE_ANNOTATIONS = 'annotations';
 const STORE_VOCAB = 'vocab';
 const STORE_OCR = 'ocrCache';
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+
+  dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = () => {
@@ -45,9 +49,20 @@ function openDB(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error);
+    };
   });
+
+  return dbPromise;
 }
 
 function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -63,14 +78,12 @@ export async function saveBook(book: BookRecord): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_BOOKS, 'readwrite');
   await reqToPromise(tx.objectStore(STORE_BOOKS).put(book));
-  db.close();
 }
 
 export async function getBook(id: string): Promise<BookRecord | undefined> {
   const db = await openDB();
   const tx = db.transaction(STORE_BOOKS, 'readonly');
   const result = await reqToPromise(tx.objectStore(STORE_BOOKS).get(id));
-  db.close();
   return result as BookRecord | undefined;
 }
 
@@ -78,7 +91,6 @@ export async function listBooksMeta(): Promise<BookMeta[]> {
   const db = await openDB();
   const tx = db.transaction(STORE_BOOKS, 'readonly');
   const all = (await reqToPromise(tx.objectStore(STORE_BOOKS).getAll())) as BookRecord[];
-  db.close();
   return all
     .map(({ data: _data, ...meta }) => meta)
     .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
@@ -107,7 +119,6 @@ export async function updateBookMeta(
   if (existing) {
     await reqToPromise(store.put({ ...existing, ...patch }));
   }
-  db.close();
 }
 
 export async function deleteBook(id: string): Promise<void> {
@@ -128,7 +139,6 @@ export async function deleteBook(id: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
-  db.close();
 }
 
 // ---------- FOLDERS ----------
@@ -137,7 +147,6 @@ export async function listFolders(): Promise<FolderRecord[]> {
   const db = await openDB();
   const tx = db.transaction(STORE_FOLDERS, 'readonly');
   const all = (await reqToPromise(tx.objectStore(STORE_FOLDERS).getAll())) as FolderRecord[];
-  db.close();
   return all.sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -145,7 +154,6 @@ export async function saveFolder(folder: FolderRecord): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_FOLDERS, 'readwrite');
   await reqToPromise(tx.objectStore(STORE_FOLDERS).put(folder));
-  db.close();
 }
 
 export async function deleteFolder(id: string): Promise<void> {
@@ -166,7 +174,6 @@ export async function deleteFolder(id: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
-  db.close();
 }
 
 // ---------- ANNOTATIONS ----------
@@ -176,7 +183,6 @@ export async function getBookAnnotations(bookId: string): Promise<Record<number,
   const tx = db.transaction(STORE_ANNOTATIONS, 'readonly');
   const idx = tx.objectStore(STORE_ANNOTATIONS).index('bookId');
   const records = (await reqToPromise(idx.getAll(bookId))) as PageAnnotationRecord[];
-  db.close();
   const map: Record<number, Stroke[]> = {};
   for (const rec of records) {
     map[rec.pageNumber] = rec.strokes;
@@ -199,7 +205,6 @@ export async function savePageAnnotations(
     updatedAt: Date.now(),
   };
   await reqToPromise(tx.objectStore(STORE_ANNOTATIONS).put(record));
-  db.close();
 }
 
 // ---------- OCR CACHE ----------
@@ -211,7 +216,6 @@ export async function getPageOcrCache(
   const db = await openDB();
   const tx = db.transaction(STORE_OCR, 'readonly');
   const rec = await reqToPromise(tx.objectStore(STORE_OCR).get(`${bookId}_${pageNumber}`));
-  db.close();
   return rec as OcrCacheRecord | undefined;
 }
 
@@ -232,7 +236,6 @@ export async function savePageOcrCache(
     updatedAt: Date.now(),
   };
   await reqToPromise(tx.objectStore(STORE_OCR).put(record));
-  db.close();
 }
 
 // ---------- VOCABULARY ----------
@@ -241,7 +244,6 @@ export async function listSavedWords(): Promise<SavedWord[]> {
   const db = await openDB();
   const tx = db.transaction(STORE_VOCAB, 'readonly');
   const all = (await reqToPromise(tx.objectStore(STORE_VOCAB).getAll())) as SavedWord[];
-  db.close();
   return all.sort((a, b) => b.createdAt - a.createdAt);
 }
 
@@ -249,12 +251,10 @@ export async function saveWordRecord(word: SavedWord): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_VOCAB, 'readwrite');
   await reqToPromise(tx.objectStore(STORE_VOCAB).put(word));
-  db.close();
 }
 
 export async function deleteWordRecord(id: string): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_VOCAB, 'readwrite');
   await reqToPromise(tx.objectStore(STORE_VOCAB).delete(id));
-  db.close();
 }

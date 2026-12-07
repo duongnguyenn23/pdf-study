@@ -121,10 +121,17 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   const activeStrokeRef = useRef<Stroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
 
-  // Redraw all persisted strokes whenever strokes or dimensions change
+  // Redraw all persisted strokes whenever strokes or dimensions change.
+  // Skip allocating GPU canvas memory when there are no strokes and not drawing!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || width <= 0 || height <= 0) return;
+
+    if (strokes.length === 0 && !isDrawMode && !activeStrokeRef.current) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.floor(width * dpr);
@@ -141,7 +148,15 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     if (activeStrokeRef.current) {
       drawStrokeOnCtx(ctx, activeStrokeRef.current, width, height);
     }
-  }, [strokes, width, height]);
+
+    return () => {
+      // Release GPU memory cleanly on unmount
+      if (!canvasRef.current) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, [strokes, width, height, isDrawMode]);
 
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): StrokePoint => {
     const rect = e.currentTarget.getBoundingClientRect();
