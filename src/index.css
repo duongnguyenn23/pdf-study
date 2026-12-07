@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+}
+
+/* Safe area padding for iPadOS status bar & home indicator */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Glassmorphism matching iPadOS PDF Reader reference */
+.ipad-glass {
+  background: rgba(28, 28, 30, 0.82);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ipad-glass-light {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+/* PDF Reading Themes (applied cleanly to rendered PDF canvas) */
+.pdf-theme-light canvas.pdf-page-canvas {
+  filter: none;
+}
+
+.pdf-theme-sepia canvas.pdf-page-canvas {
+  filter: sepia(0.32) contrast(0.96) brightness(0.96);
+}
+
+.pdf-theme-dark canvas.pdf-page-canvas {
+  filter: invert(0.91) hue-rotate(180deg) contrast(0.95);
+}
+
+/* Selectable PDF text overlay */
+.pdf-text-layer {
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1;
+}
+
+.pdf-text-layer span.pdf-word {
+  color: transparent;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 120ms ease;
+}
+
+.pdf-text-layer span.pdf-word:hover {
+  background-color: rgba(59, 130, 246, 0.22);
+}
+
+.pdf-text-layer span.pdf-word.active-word {
+  background-color: rgba(250, 204, 21, 0.45);
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35);
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(59, 130, 246, 0.32);
+  color: transparent;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.3);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.5);
+}
