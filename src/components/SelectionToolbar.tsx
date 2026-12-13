@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Languages, Loader2, Square, Volume2, X } from 'lucide-react';
+import { Check, Copy, Loader2, Square, Volume2, X } from 'lucide-react';
 import { speakEnglish, stopSpeaking, translateToVietnamese } from '../services/dictionary';
 
 interface SelectionToolbarProps {
@@ -14,26 +14,64 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
   onClear,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [translating, setTranslating] = useState(false);
-  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [copiedTranslation, setCopiedTranslation] = useState(false);
+  const [translationState, setTranslationState] = useState<{
+    source: string;
+    result: string;
+  } | null>(null);
   const [speaking, setSpeaking] = useState(false);
 
-  // Always stop audio when toolbar unmounts or text changes
+  const trimmedText = text.trim();
+  const translatedText =
+    translationState && translationState.source === trimmedText
+      ? translationState.result
+      : null;
+  const translating = Boolean(trimmedText) && translatedText === null;
+
+  // Stop audio and auto-translate whenever selected text changes
   useEffect(() => {
+    if (!trimmedText) return;
+
+    let cancelled = false;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await translateToVietnamese(trimmedText);
+        if (!cancelled) {
+          setCopiedTranslation(false);
+          setTranslationState({
+            source: trimmedText,
+            result: res || 'Không thể dịch đoạn này lúc này.',
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setCopiedTranslation(false);
+          setTranslationState({
+            source: trimmedText,
+            result: 'Không thể dịch đoạn này lúc này.',
+          });
+        }
+      }
+    }, 120);
+
     return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
       stopSpeaking();
+      setSpeaking(false);
     };
-  }, [text]);
+  }, [trimmedText]);
 
-  if (!text.trim()) return null;
+  if (!trimmedText) return null;
 
-  const handleCopy = async () => {
+  const copyToClipboard = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(value);
     } catch {
       // Fallback for older iOS Safari contexts
       const ta = document.createElement('textarea');
-      ta.value = text;
+      ta.value = value;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
@@ -41,19 +79,19 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       document.execCommand('copy');
       document.body.removeChild(ta);
     }
+  };
+
+  const handleCopy = async () => {
+    await copyToClipboard(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleTranslate = async () => {
-    if (translatedText) {
-      setTranslatedText(null);
-      return;
-    }
-    setTranslating(true);
-    const res = await translateToVietnamese(text);
-    setTranslatedText(res || 'Không thể dịch đoạn này lúc này.');
-    setTranslating(false);
+  const handleCopyTranslation = async () => {
+    if (!translatedText) return;
+    await copyToClipboard(translatedText);
+    setCopiedTranslation(true);
+    setTimeout(() => setCopiedTranslation(false), 1800);
   };
 
   return (
@@ -61,24 +99,41 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       onClick={(e) => e.stopPropagation()}
       className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,540px)] flex flex-col gap-2"
     >
-      {/* Translated preview card */}
-      {translatedText && (
-        <div className="ipad-glass rounded-2xl p-3.5 shadow-2xl text-zinc-100 max-h-48 overflow-y-auto">
+      {/* Auto-translated preview card */}
+      {(translating || translatedText) && (
+        <div className="ipad-glass rounded-2xl p-3.5 shadow-2xl text-zinc-100 max-h-52 overflow-y-auto">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
               Bản dịch tiếng Việt
             </span>
-            <button
-              type="button"
-              onClick={() => navigator.clipboard?.writeText(translatedText)}
-              className="text-[11px] text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer"
-            >
-              <Copy className="w-3 h-3" /> Copy bản dịch
-            </button>
+            {translatedText && (
+              <button
+                type="button"
+                onClick={handleCopyTranslation}
+                className="text-[11px] text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer"
+              >
+                {copiedTranslation ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" /> Đã copy bản dịch
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" /> Copy bản dịch
+                  </>
+                )}
+              </button>
+            )}
           </div>
-          <p className="text-sm leading-relaxed text-zinc-100 whitespace-pre-wrap">
-            {translatedText}
-          </p>
+          {translating ? (
+            <div className="flex items-center gap-2 text-xs text-zinc-300 py-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+              <span>Đang dịch sang tiếng Việt...</span>
+            </div>
+          ) : (
+            <p className="text-sm leading-relaxed text-zinc-100 whitespace-pre-wrap">
+              {translatedText}
+            </p>
+          )}
         </div>
       )}
 
@@ -114,20 +169,6 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
 
           <button
             type="button"
-            onClick={handleTranslate}
-            disabled={translating}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-zinc-100 text-xs font-medium transition cursor-pointer"
-          >
-            {translating ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Languages className="w-3.5 h-3.5 text-sky-300" />
-            )}
-            <span className="hidden sm:inline">Dịch</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => {
               if (speaking) {
                 stopSpeaking();
@@ -152,7 +193,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
             onClick={() => {
               stopSpeaking();
               setSpeaking(false);
-              setTranslatedText(null);
+              setTranslationState(null);
               onClear();
             }}
             title="Bỏ chọn"
