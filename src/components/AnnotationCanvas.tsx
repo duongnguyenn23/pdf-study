@@ -179,6 +179,24 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!shouldAcceptPointer(e)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.pointerType === 'touch' && !e.isPrimary) {
+      // Second finger arrived (e.g. pinch-to-zoom): cancel any accidental 1-finger stroke
+      if (activePointerIdRef.current !== null && activeStrokeRef.current) {
+        activePointerIdRef.current = null;
+        activeStrokeRef.current = null;
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext('2d');
+        if (ctx) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, width, height);
+          for (const stroke of strokes) {
+            drawStrokeOnCtx(ctx, stroke, width, height);
+          }
+        }
+      }
+      return;
+    }
 
     e.preventDefault();
     e.stopPropagation();

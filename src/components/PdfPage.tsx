@@ -86,6 +86,7 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
   const lastOcrTokenRef = useRef(forceOcrToken);
   const activeRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const textLoadedRef = useRef(false);
+  const baseSizeRef = useRef<{ width: number; height: number }>({ width: 595, height: 842 });
 
   // Reset textLoaded cache if book or page changes
   useEffect(() => {
@@ -127,16 +128,14 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
     };
   }, [pageNumber, onVisible]);
 
-  // Update placeholder height cleanly when scale changes while off-screen
+  // Update page container dimensions immediately when scale changes (smooth pinch-zoom)
   useEffect(() => {
-    if (!isInView) {
-      setPageSize((prev) => {
-        const aspect = prev.height / Math.max(1, prev.width);
-        const w = Math.round(595 * scale);
-        return { width: w, height: Math.round(w * aspect) };
-      });
-    }
-  }, [scale, isInView]);
+    const base = baseSizeRef.current;
+    setPageSize({
+      width: Math.floor(base.width * scale),
+      height: Math.floor(base.height * scale),
+    });
+  }, [scale]);
 
   const executeOcr = useCallback(async () => {
     setOcrStatus('running');
@@ -198,6 +197,10 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
         if (cancelled) return;
 
         const viewport = page.getViewport({ scale });
+        baseSizeRef.current = {
+          width: viewport.width / scale,
+          height: viewport.height / scale,
+        };
         const width = Math.floor(viewport.width);
         const height = Math.floor(viewport.height);
         setPageSize({ width, height });
@@ -336,6 +339,11 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
   // Drag-box region selection handlers in 'paragraph' mode
   const handleRegionPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (!e.isPrimary) {
+      dragStartRef.current = null;
+      setDragBox(null);
+      return;
+    }
     // Only start drag-box if user starts dragging (not clicking a paragraph button directly unless they drag)
     const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));

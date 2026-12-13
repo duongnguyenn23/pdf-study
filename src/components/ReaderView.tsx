@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
 import {
   Bookmark,
@@ -12,8 +12,6 @@ import {
   ScanText,
   Sun,
   Sunset,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import { lookupEnglishWord } from '../services/dictionary';
 import { extractOutline, loadPdfDocument } from '../services/pdfEngine';
@@ -40,6 +38,8 @@ import { ReaderSidebar } from './ReaderSidebar';
 import { SelectionToolbar } from './SelectionToolbar';
 
 const EMPTY_STROKES: Stroke[] = [];
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 3.0;
 
 interface ReaderViewProps {
   book: BookRecord;
@@ -61,6 +61,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onBookMetaUpdated,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pagesWrapperRef = useRef<HTMLDivElement | null>(null);
 
   const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(true);
@@ -114,6 +115,171 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [applePencilOnly, setApplePencilOnly] = useState<boolean>(false);
 
   const initialPageRef = useRef(book.currentPage);
+  const scaleRef = useRef(scale);
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+
+  // Restore scroll focal point synchronously after pinch-zoom scale commit
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    const container = scrollContainerRef.current;
+    if (!pending || !container) return;
+    pendingScrollRef.current = null;
+    container.scrollLeft = pending.left;
+    container.scrollTop = pending.top;
+  }, [scale]);
+
+  // Two-finger pinch-to-zoom (iPad/touch) & trackpad Ctrl+Wheel zoom
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    interface PinchState {
+      startDist: number;
+      startScale: number;
+      currentRatio: number;
+      startScrollLeft: number;
+      startScrollTop: number;
+      startMidX: number;
+      startMidY: number;
+      curMidX: number;
+      curMidY: number;
+    }
+
+    let pinch: PinchState | null = null;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const getTouchMid = (t1: Touch, t2: Touch) => ({
+      x: (t1.clientX + t2.clientX) / 2,
+      y: (t1.clientY + t2.clientY) / 2,
+    });
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      if (dist < 10) return;
+
+      const mid = getTouchMid(e.touches[0], e.touches[1]);
+      const rect = container.getBoundingClientRect();
+      const midX = mid.x - rect.left;
+      const midY = mid.y - rect.top;
+
+      pinch = {
+        startDist: dist,
+        startScale: scaleRef.current,
+        currentRatio: 1,
+        startScrollLeft: container.scrollLeft,
+        startScrollTop: container.scrollTop,
+        startMidX: midX,
+        startMidY: midY,
+        curMidX: midX,
+        curMidY: midY,
+      };
+
+      if (pagesWrapperRef.current) {
+        pagesWrapperRef.current.style.willChange = 'transform';
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      const mid = getTouchMid(e.touches[0], e.touches[1]);
+      const rect = container.getBoundingClientRect();
+      const curMidX = mid.x - rect.left;
+      const curMidY = mid.y - rect.top;
+
+      const rawTarget = pinch.startScale * (dist / pinch.startDist);
+      const clampedTarget = Math.min(MAX_SCALE, Math.max(MIN_SCALE, rawTarget));
+      const ratio = clampedTarget / pinch.startScale;
+
+      pinch.currentRatio = ratio;
+      pinch.curMidX = curMidX;
+      pinch.curMidY = curMidY;
+
+      const wrapper = pagesWrapperRef.current;
+      if (wrapper) {
+        const tx = curMidX - pinch.startMidX * ratio + pinch.startScrollLeft * (1 - ratio);
+        const ty = curMidY - pinch.startMidY * ratio + pinch.startScrollTop * (1 - ratio);
+        wrapper.style.transformOrigin = '0 0';
+        wrapper.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${ratio})`;
+      }
+    };
+
+    const finishPinch = (e: TouchEvent) => {
+      if (!pinch || e.touches.length >= 2) return;
+      const active = pinch;
+      pinch = null;
+
+      const wrapper = pagesWrapperRef.current;
+      if (wrapper) {
+        wrapper.style.transform = '';
+        wrapper.style.transformOrigin = '';
+        wrapper.style.willChange = '';
+      }
+
+      const finalScale = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, Number((active.startScale * active.currentRatio).toFixed(3)))
+      );
+      const actualRatio = finalScale / active.startScale;
+
+      pendingScrollRef.current = {
+        left: Math.max(0, (active.startScrollLeft + active.startMidX) * actualRatio - active.curMidX),
+        top: Math.max(0, (active.startScrollTop + active.startMidY) * actualRatio - active.curMidY),
+      };
+
+      if (finalScale !== scaleRef.current) {
+        setScale(finalScale);
+      } else {
+        pendingScrollRef.current = null;
+      }
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+
+      const prevScale = scaleRef.current;
+      const zoomFactor = Math.exp(-e.deltaY * 0.008);
+      const nextScale = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, Number((prevScale * zoomFactor).toFixed(3)))
+      );
+      if (nextScale === prevScale) return;
+
+      const rect = container.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+      const ratio = nextScale / prevScale;
+
+      pendingScrollRef.current = {
+        left: Math.max(0, (container.scrollLeft + cursorX) * ratio - cursorX),
+        top: Math.max(0, (container.scrollTop + cursorY) * ratio - cursorY),
+      };
+      setScale(nextScale);
+    };
+
+    container.addEventListener('touchstart', handleTouchStart, { passive: true });
+    container.addEventListener('touchmove', handleTouchMove, { passive: false });
+    container.addEventListener('touchend', finishPinch, { passive: true });
+    container.addEventListener('touchcancel', finishPinch, { passive: true });
+    container.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      container.removeEventListener('touchstart', handleTouchStart);
+      container.removeEventListener('touchmove', handleTouchMove);
+      container.removeEventListener('touchend', finishPinch);
+      container.removeEventListener('touchcancel', finishPinch);
+      container.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
 
   // Load PDF document & persisted annotations (once per book.id)
   useEffect(() => {
@@ -478,7 +644,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
           </div>
 
-          {/* Right cluster: OCR, Bookmark, Theme, Layout, Zoom, Vocab */}
+          {/* Right cluster: OCR, Bookmark, Theme, Vocab */}
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
@@ -521,29 +687,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <Moon className="w-4 h-4 text-sky-300" />
               )}
             </button>
-
-            {/* Zoom controls */}
-            <div className="hidden sm:flex items-center bg-white/6 rounded-full px-1 py-0.5 ml-1">
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.max(0.5, Number((s - 0.15).toFixed(2))))}
-                title="Thu nhỏ"
-                className="p-1.5 rounded-full hover:bg-white/10 text-zinc-300 cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-[11px] font-medium text-zinc-200 px-1.5 min-w-[42px] text-center">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
-                title="Phóng to"
-                className="p-1.5 rounded-full hover:bg-white/10 text-zinc-300 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
 
             {/* Saved Vocabulary shortcut */}
             <button
@@ -592,7 +735,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         ) : (
           pdf && (
-            <div className="flex flex-col items-center">
+            <div ref={pagesWrapperRef} className="w-max min-w-full flex flex-col items-center">
               {pageNumbersToRender.map((pageNum) => (
                 <PdfPage
                   key={pageNum}
