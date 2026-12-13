@@ -12,6 +12,7 @@ import {
   Loader2,
   PanelLeft,
   PenTool,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -21,19 +22,42 @@ import type { BookMeta, FolderRecord } from '../types';
 
 type ActiveSection =
   | { type: 'recent' }
-  | { type: 'folder'; folderId: string };
+  | { type: 'folder'; folderId: string }
+  | { type: 'trash' };
 
 interface LibraryViewProps {
   books: BookMeta[];
   folders: FolderRecord[];
+  trashedBooks: BookMeta[];
+  trashedFolders: FolderRecord[];
   loading: boolean;
   onOpenBook: (id: string) => void;
   onUploadFiles: (files: FileList | File[], folderId?: string | null) => Promise<void>;
   onCreateBlankPdf: (title: string, pageCount: number, folderId?: string | null) => Promise<void>;
   onDeleteBooks: (ids: string[]) => Promise<void>;
+  onRestoreBooks: (ids: string[]) => Promise<void>;
+  onPermanentDeleteBooks: (ids: string[]) => Promise<void>;
   onMoveBooksToFolder: (ids: string[], folderId: string | null) => Promise<void>;
   onCreateFolder: (name: string) => Promise<FolderRecord>;
   onDeleteFolder: (id: string) => Promise<void>;
+  onRestoreFolder: (id: string) => Promise<void>;
+  onPermanentDeleteFolder: (id: string) => Promise<void>;
+  onEmptyTrash: () => Promise<void>;
+}
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+function formatRemainingDays(deletedAt?: number | null): string {
+  if (!deletedAt) return 'Còn 30 ngày';
+  const remainingMs = Math.max(0, THIRTY_DAYS_MS - (Date.now() - deletedAt));
+  const days = Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+  return `Còn ${days} ngày`;
+}
+
+function formatDeletedDate(deletedAt?: number | null): string {
+  if (!deletedAt) return '';
+  const d = new Date(deletedAt);
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -45,14 +69,21 @@ function formatBytes(bytes: number): string {
 export const LibraryView: React.FC<LibraryViewProps> = ({
   books,
   folders,
+  trashedBooks,
+  trashedFolders,
   loading,
   onOpenBook,
   onUploadFiles,
   onCreateBlankPdf,
   onDeleteBooks,
+  onRestoreBooks,
+  onPermanentDeleteBooks,
   onMoveBooksToFolder,
   onCreateFolder,
   onDeleteFolder,
+  onRestoreFolder,
+  onPermanentDeleteFolder,
+  onEmptyTrash,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -75,9 +106,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [creatingBlank, setCreatingBlank] = useState(false);
 
   const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
+  const isTrashView = activeSection.type === 'trash';
   const currentFolderId =
     activeSection.type === 'folder' ? activeSection.folderId : null;
+
+  const filteredTrashedFolders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return trashedFolders;
+    return trashedFolders.filter((f) => f.name.toLowerCase().includes(q));
+  }, [trashedFolders, search]);
+
+  const filteredTrashedBooks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return trashedBooks;
+    return trashedBooks.filter((b) => b.title.toLowerCase().includes(q));
+  }, [trashedBooks, search]);
+
+  const trashTotalCount = trashedFolders.length + trashedBooks.length;
 
   const displayedBooks = useMemo(() => {
     let list = books;
@@ -109,6 +156,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const sectionHeading = useMemo(() => {
     if (activeSection.type === 'recent') return 'Ghi chú của tôi';
+    if (activeSection.type === 'trash') return 'Thùng rác';
     const f = folders.find((item) => item.id === activeSection.folderId);
     return f ? f.name : 'Ghi chú của tôi';
   }, [activeSection, folders]);
@@ -263,6 +311,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {books.length}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection({ type: 'trash' });
+                setConfirmEmptyTrash(false);
+                exitSelectMode();
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-medium transition cursor-pointer ${
+                activeSection.type === 'trash'
+                  ? 'bg-[#0a84ff] text-white'
+                  : 'text-zinc-200 hover:bg-white/[0.06]'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Trash2 className="w-4 h-4 opacity-90" />
+                <span>Thùng rác</span>
+              </span>
+              <span
+                className={`text-xs ${
+                  activeSection.type === 'trash' ? 'text-white/85' : 'text-zinc-500'
+                }`}
+              >
+                {trashTotalCount}
+              </span>
+            </button>
           </div>
 
           {/* Folders Section */}
@@ -363,30 +437,67 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
-              title={viewMode === 'grid' ? 'Chuyển sang dạng danh sách' : 'Chuyển sang dạng lưới'}
-              className="w-9 h-9 rounded-full bg-[#1c1c1e] hover:bg-[#2c2c2e] border border-white/[0.08] flex items-center justify-center text-zinc-200 transition cursor-pointer"
-            >
-              {viewMode === 'grid' ? (
-                <LayoutGrid className="w-4 h-4" />
-              ) : (
-                <List className="w-4 h-4" />
-              )}
-            </button>
+            {!isTrashView && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+                  title={viewMode === 'grid' ? 'Chuyển sang dạng danh sách' : 'Chuyển sang dạng lưới'}
+                  className="w-9 h-9 rounded-full bg-[#1c1c1e] hover:bg-[#2c2c2e] border border-white/[0.08] flex items-center justify-center text-zinc-200 transition cursor-pointer"
+                >
+                  {viewMode === 'grid' ? (
+                    <LayoutGrid className="w-4 h-4" />
+                  ) : (
+                    <List className="w-4 h-4" />
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-              className={`px-4 h-9 rounded-full text-xs sm:text-[13px] font-medium border transition cursor-pointer ${
-                selectMode
-                  ? 'bg-[#0a84ff] border-[#0a84ff] text-white'
-                  : 'bg-[#1c1c1e] hover:bg-[#2c2c2e] border-white/[0.08] text-zinc-100'
-              }`}
-            >
-              {selectMode ? 'Xong' : 'Lựa chọn'}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                  className={`px-4 h-9 rounded-full text-xs sm:text-[13px] font-medium border transition cursor-pointer ${
+                    selectMode
+                      ? 'bg-[#0a84ff] border-[#0a84ff] text-white'
+                      : 'bg-[#1c1c1e] hover:bg-[#2c2c2e] border-white/[0.08] text-zinc-100'
+                  }`}
+                >
+                  {selectMode ? 'Xong' : 'Lựa chọn'}
+                </button>
+              </>
+            )}
+
+            {isTrashView && trashTotalCount > 0 && (
+              confirmEmptyTrash ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onEmptyTrash();
+                      setConfirmEmptyTrash(false);
+                    }}
+                    className="px-3.5 h-9 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition cursor-pointer"
+                  >
+                    Xác nhận xoá tất cả
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(false)}
+                    className="px-3 h-9 rounded-full bg-[#1c1c1e] hover:bg-[#2c2c2e] border border-white/[0.08] text-zinc-200 text-xs transition cursor-pointer"
+                  >
+                    Huỷ
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmEmptyTrash(true)}
+                  className="flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-300 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Dọn sạch thùng rác</span>
+                </button>
+              )
+            )}
 
             {/* Bulk actions when selecting */}
             {selectMode && selectedIds.length > 0 && (
@@ -465,7 +576,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         {/* Scrollable Workspace Body */}
         <main className="flex-1 overflow-y-auto px-4 sm:px-6 pt-3 pb-8 space-y-7">
           {/* Drag-drop indicator */}
-          {dragging && (
+          {dragging && !isTrashView && (
             <div className="rounded-2xl border-2 border-dashed border-[#0a84ff] bg-[#0a84ff]/10 p-8 text-center">
               <Upload className="w-7 h-7 text-[#0a84ff] mx-auto mb-2" />
               <p className="text-sm font-medium text-sky-200">
@@ -475,6 +586,150 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           )}
 
+          {isTrashView ? (
+            <section className="space-y-6">
+              <div>
+                <h2 className="text-[15px] font-bold text-white tracking-tight">
+                  Thùng rác (30 ngày gần đây)
+                </h2>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Các tệp và thư mục đã xoá sẽ được giữ lại trong 30 ngày trước khi bị xoá vĩnh viễn.
+                </p>
+              </div>
+
+              {filteredTrashedFolders.length === 0 && filteredTrashedBooks.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.07] bg-[#141416] p-10 text-center space-y-3 max-w-xl">
+                  <Trash2 className="w-10 h-10 text-zinc-600 mx-auto" />
+                  <p className="text-sm font-medium text-zinc-300">
+                    {search.trim() ? 'Không tìm thấy mục nào phù hợp trong thùng rác' : 'Thùng rác trống'}
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Các tệp hoặc thư mục bạn xoá trong 30 ngày qua sẽ xuất hiện tại đây để bạn có thể khôi phục.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {filteredTrashedFolders.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                        Thư mục đã xoá ({filteredTrashedFolders.length})
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {filteredTrashedFolders.map((folder) => (
+                          <div
+                            key={folder.id}
+                            className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#1c1c1e] border border-white/[0.07]"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-xl bg-white/[0.06] flex items-center justify-center shrink-0 text-zinc-300">
+                                <Folder className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-zinc-100 truncate">
+                                  {folder.name}
+                                </p>
+                                <p className="text-[11px] text-zinc-400">
+                                  Xoá {formatDeletedDate(folder.deletedAt)} ·{' '}
+                                  <span className="text-amber-300/90">
+                                    {formatRemainingDays(folder.deletedAt)}
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onRestoreFolder(folder.id)}
+                                title="Khôi phục thư mục"
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#0a84ff]/15 hover:bg-[#0a84ff]/25 text-[#409cff] text-xs font-medium transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Khôi phục</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onPermanentDeleteFolder(folder.id)}
+                                title="Xoá vĩnh viễn"
+                                className="p-1.5 rounded-full hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredTrashedBooks.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                        Tệp đã xoá ({filteredTrashedBooks.length})
+                      </h3>
+                      <div className="space-y-2">
+                        {filteredTrashedBooks.map((book) => (
+                          <div
+                            key={book.id}
+                            className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#1c1c1e] border border-white/[0.07]"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-13 rounded-lg overflow-hidden bg-white shrink-0 border border-white/10">
+                                {book.coverDataUrl ? (
+                                  <img
+                                    src={book.coverDataUrl}
+                                    alt={book.title}
+                                    className="w-full h-full object-cover object-top"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-zinc-300">
+                                    <FileText className="w-5 h-5" />
+                                  </div>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-zinc-100 truncate">
+                                  {book.title}
+                                </p>
+                                <p className="text-[11px] text-zinc-400">
+                                  {book.totalPages} trang · {formatBytes(book.fileSize)} · Xoá{' '}
+                                  {formatDeletedDate(book.deletedAt)} ·{' '}
+                                  <span className="text-amber-300/90">
+                                    {formatRemainingDays(book.deletedAt)}
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onRestoreBooks([book.id])}
+                                title="Khôi phục tệp"
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#0a84ff]/15 hover:bg-[#0a84ff]/25 text-[#409cff] text-xs font-medium transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Khôi phục</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onPermanentDeleteBooks([book.id])}
+                                title="Xoá vĩnh viễn"
+                                className="p-1.5 rounded-full hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          ) : (
+          <>
           {/* Section 1: Tạo Ghi chú (2 clean pill actions: Nhập tài liệu + Viết tay) */}
           <section className="space-y-3">
             <h2 className="text-[15px] font-bold text-white tracking-tight">Tạo Ghi chú</h2>
@@ -650,11 +905,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             )}
           </section>
+          </>
+          )}
         </main>
 
-        {/* Bottom Status Footer (matching screenshot) */}
+        {/* Bottom Status Footer */}
         <footer className="shrink-0 py-2.5 text-center text-[12px] text-zinc-400 border-t border-white/[0.05]">
-          {displayedBooks.length} Hạng mục, {formatBytes(totalSize)}
+          {isTrashView
+            ? `${filteredTrashedFolders.length + filteredTrashedBooks.length} Hạng mục trong thùng rác`
+            : `${displayedBooks.length} Hạng mục, ${formatBytes(totalSize)}`}
         </footer>
       </div>
 

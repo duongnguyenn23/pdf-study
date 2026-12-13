@@ -5,15 +5,23 @@ import { loadPdfDocument, renderCoverThumbnail } from './services/pdfEngine';
 import { createBlankWhitePdf, createSampleStudyPdf } from './services/samplePdf';
 import {
   deleteBook,
-  deleteFolder,
   deleteWordRecord,
+  emptyTrash,
   getBook,
   listBooksMeta,
   listFolders,
   listSavedWords,
+  listTrashedBooksMeta,
+  listTrashedFolders,
+  permanentlyDeleteFolder,
+  purgeExpiredTrash,
+  restoreBook,
+  restoreFolder,
   saveBook,
   saveFolder,
   saveWordRecord,
+  softDeleteBook,
+  softDeleteFolder,
   updateBookMeta,
 } from './services/storage';
 import type { BookMeta, BookRecord, FolderRecord, ReaderMode, SavedWord } from './types';
@@ -21,19 +29,25 @@ import type { BookMeta, BookRecord, FolderRecord, ReaderMode, SavedWord } from '
 export function App() {
   const [books, setBooks] = useState<BookMeta[]>([]);
   const [folders, setFolders] = useState<FolderRecord[]>([]);
+  const [trashedBooks, setTrashedBooks] = useState<BookMeta[]>([]);
+  const [trashedFolders, setTrashedFolders] = useState<FolderRecord[]>([]);
   const [activeBook, setActiveBook] = useState<BookRecord | null>(null);
   const [initialReaderMode, setInitialReaderMode] = useState<ReaderMode | undefined>(undefined);
   const [savedWords, setSavedWords] = useState<SavedWord[]>([]);
   const [loading, setLoading] = useState(true);
 
   const refreshLibrary = useCallback(async () => {
-    const [bookList, folderList, words] = await Promise.all([
+    const [bookList, folderList, trashedBookList, trashedFolderList, words] = await Promise.all([
       listBooksMeta(),
       listFolders(),
+      listTrashedBooksMeta(),
+      listTrashedFolders(),
       listSavedWords(),
     ]);
     setBooks(bookList);
     setFolders(folderList);
+    setTrashedBooks(trashedBookList);
+    setTrashedFolders(trashedFolderList);
     setSavedWords(words);
   }, []);
 
@@ -83,11 +97,16 @@ export function App() {
     async function boot() {
       setLoading(true);
       try {
-        const [bookList, folderList, words] = await Promise.all([
+        await purgeExpiredTrash();
+        const [bookList, folderList, trashedBookList, trashedFolderList, words] = await Promise.all([
           listBooksMeta(),
           listFolders(),
+          listTrashedBooksMeta(),
+          listTrashedFolders(),
           listSavedWords(),
         ]);
+        setTrashedBooks(trashedBookList);
+        setTrashedFolders(trashedFolderList);
         setSavedWords(words);
 
         let currentFolders = folderList;
@@ -168,6 +187,20 @@ export function App() {
 
   const handleDeleteBooks = async (ids: string[]) => {
     for (const id of ids) {
+      await softDeleteBook(id);
+    }
+    await refreshLibrary();
+  };
+
+  const handleRestoreBooks = async (ids: string[]) => {
+    for (const id of ids) {
+      await restoreBook(id);
+    }
+    await refreshLibrary();
+  };
+
+  const handlePermanentDeleteBooks = async (ids: string[]) => {
+    for (const id of ids) {
       await deleteBook(id);
     }
     await refreshLibrary();
@@ -192,7 +225,22 @@ export function App() {
   };
 
   const handleDeleteFolder = async (id: string) => {
-    await deleteFolder(id);
+    await softDeleteFolder(id);
+    await refreshLibrary();
+  };
+
+  const handleRestoreFolder = async (id: string) => {
+    await restoreFolder(id);
+    await refreshLibrary();
+  };
+
+  const handlePermanentDeleteFolder = async (id: string) => {
+    await permanentlyDeleteFolder(id);
+    await refreshLibrary();
+  };
+
+  const handleEmptyTrash = async () => {
+    await emptyTrash();
     await refreshLibrary();
   };
 
@@ -229,14 +277,21 @@ export function App() {
     <LibraryView
       books={books}
       folders={folders}
+      trashedBooks={trashedBooks}
+      trashedFolders={trashedFolders}
       loading={loading}
       onOpenBook={handleOpenBook}
       onUploadFiles={handleUploadFiles}
       onCreateBlankPdf={handleCreateBlankPdf}
       onDeleteBooks={handleDeleteBooks}
+      onRestoreBooks={handleRestoreBooks}
+      onPermanentDeleteBooks={handlePermanentDeleteBooks}
       onMoveBooksToFolder={handleMoveBooksToFolder}
       onCreateFolder={handleCreateFolder}
       onDeleteFolder={handleDeleteFolder}
+      onRestoreFolder={handleRestoreFolder}
+      onPermanentDeleteFolder={handlePermanentDeleteFolder}
+      onEmptyTrash={handleEmptyTrash}
     />
   );
 }

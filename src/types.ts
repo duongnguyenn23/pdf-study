@@ -6,6 +6,7 @@ export interface FolderRecord {
   id: string;
   name: string;
   createdAt: number;
+  deletedAt?: number | null;
 }
 
 export interface BookRecord {
@@ -23,6 +24,7 @@ export interface BookRecord {
   addedAt: number;
   lastOpenedAt: number;
   fileSize: number;
+  deletedAt?: number | null;
 }
 
 export type BookMeta = Omit<BookRecord, 'data'>;
