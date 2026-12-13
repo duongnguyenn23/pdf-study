@@ -119,16 +119,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     scaleRef.current = scale;
   }, [scale]);
-  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const isPinchingRef = useRef(false);
+  const lastPinchEndTimeRef = useRef(0);
+  const pendingAnchorRef = useRef<{
+    pageNumber: string;
+    relX: number;
+    relY: number;
+    targetClientX: number;
+    targetClientY: number;
+  } | null>(null);
 
-  // Restore scroll focal point synchronously after pinch-zoom scale commit
+  // Restore exact focal point synchronously after pinch-zoom scale commit
   useLayoutEffect(() => {
-    const pending = pendingScrollRef.current;
+    const anchor = pendingAnchorRef.current;
     const container = scrollContainerRef.current;
-    if (!pending || !container) return;
-    pendingScrollRef.current = null;
-    container.scrollLeft = pending.left;
-    container.scrollTop = pending.top;
+    if (!anchor || !container) return;
+    pendingAnchorRef.current = null;
+
+    const pageEl = container.querySelector<HTMLElement>(
+      `[data-page-number="${anchor.pageNumber}"]`
+    );
+    if (!pageEl) return;
+
+    const newRect = pageEl.getBoundingClientRect();
+    const currentPointX = newRect.left + anchor.relX * newRect.width;
+    const currentPointY = newRect.top + anchor.relY * newRect.height;
+
+    container.scrollLeft = Math.max(0, container.scrollLeft + (currentPointX - anchor.targetClientX));
+    container.scrollTop = Math.max(0, container.scrollTop + (currentPointY - anchor.targetClientY));
   }, [scale]);
 
   // Two-finger pinch-to-zoom (iPad/touch) & trackpad Ctrl+Wheel zoom
@@ -146,6 +164,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       startMidY: number;
       curMidX: number;
       curMidY: number;
+      anchorPageNumber: string;
+      anchorRelX: number;
+      anchorRelY: number;
     }
 
     let pinch: PinchState | null = null;
@@ -158,15 +179,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       y: (t1.clientY + t2.clientY) / 2,
     });
 
+    const findAnchorAtClientPoint = (clientX: number, clientY: number) => {
+      const pageEls = container.querySelectorAll<HTMLElement>('[data-page-number]');
+      let bestEl: HTMLElement | null = null;
+      let bestDist = Infinity;
+
+      for (const el of pageEls) {
+        const r = el.getBoundingClientRect();
+        if (clientY >= r.top && clientY <= r.bottom) {
+          bestEl = el;
+          break;
+        }
+        const dist = Math.abs(clientY - (r.top + r.height / 2));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestEl = el;
+        }
+      }
+
+      if (!bestEl || !bestEl.dataset.pageNumber) return null;
+      const r = bestEl.getBoundingClientRect();
+      return {
+        pageNumber: bestEl.dataset.pageNumber,
+        relX: (clientX - r.left) / Math.max(1, r.width),
+        relY: (clientY - r.top) / Math.max(1, r.height),
+      };
+    };
+
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return;
       const dist = getTouchDist(e.touches[0], e.touches[1]);
       if (dist < 10) return;
 
+      isPinchingRef.current = true;
+      setActiveWord(null);
+
       const mid = getTouchMid(e.touches[0], e.touches[1]);
       const rect = container.getBoundingClientRect();
       const midX = mid.x - rect.left;
       const midY = mid.y - rect.top;
+      const anchor = findAnchorAtClientPoint(mid.x, mid.y);
 
       pinch = {
         startDist: dist,
@@ -178,6 +230,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         startMidY: midY,
         curMidX: midX,
         curMidY: midY,
+        anchorPageNumber: anchor?.pageNumber || '1',
+        anchorRelX: anchor?.relX ?? 0.5,
+        anchorRelY: anchor?.relY ?? 0.5,
       };
 
       if (pagesWrapperRef.current) {
@@ -216,6 +271,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (!pinch || e.touches.length >= 2) return;
       const active = pinch;
       pinch = null;
+      isPinchingRef.current = false;
+      lastPinchEndTimeRef.current = Date.now();
 
       const wrapper = pagesWrapperRef.current;
       if (wrapper) {
@@ -228,17 +285,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         MAX_SCALE,
         Math.max(MIN_SCALE, Number((active.startScale * active.currentRatio).toFixed(3)))
       );
-      const actualRatio = finalScale / active.startScale;
-
-      pendingScrollRef.current = {
-        left: Math.max(0, (active.startScrollLeft + active.startMidX) * actualRatio - active.curMidX),
-        top: Math.max(0, (active.startScrollTop + active.startMidY) * actualRatio - active.curMidY),
-      };
 
       if (finalScale !== scaleRef.current) {
+        const rect = container.getBoundingClientRect();
+        pendingAnchorRef.current = {
+          pageNumber: active.anchorPageNumber,
+          relX: active.anchorRelX,
+          relY: active.anchorRelY,
+          targetClientX: rect.left + active.curMidX,
+          targetClientY: rect.top + active.curMidY,
+        };
         setScale(finalScale);
-      } else {
-        pendingScrollRef.current = null;
       }
     };
 
@@ -254,15 +311,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       );
       if (nextScale === prevScale) return;
 
-      const rect = container.getBoundingClientRect();
-      const cursorX = e.clientX - rect.left;
-      const cursorY = e.clientY - rect.top;
-      const ratio = nextScale / prevScale;
-
-      pendingScrollRef.current = {
-        left: Math.max(0, (container.scrollLeft + cursorX) * ratio - cursorX),
-        top: Math.max(0, (container.scrollTop + cursorY) * ratio - cursorY),
-      };
+      const anchor = findAnchorAtClientPoint(e.clientX, e.clientY);
+      if (anchor) {
+        pendingAnchorRef.current = {
+          pageNumber: anchor.pageNumber,
+          relX: anchor.relX,
+          relY: anchor.relY,
+          targetClientX: e.clientX,
+          targetClientY: e.clientY,
+        };
+      }
       setScale(nextScale);
     };
 
@@ -402,9 +460,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [book.id, onBookMetaUpdated]
   );
 
-  // Dictionary lookup on word tap
+  // Dictionary lookup on word tap (suppressed right after pinch-zoom)
   const handleWordTap = useCallback(
     async (word: string, wordId: string, rect: DOMRect, pageNumber: number) => {
+      if (isPinchingRef.current || Date.now() - lastPinchEndTimeRef.current < 450) {
+        return;
+      }
       setActiveWord({ word, wordId, rect, pageNumber });
       setDictLoading(true);
       setDictResult(null);
@@ -432,8 +493,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     await onSaveWord(record);
   };
 
-  // Paragraph selection toggle
+  // Paragraph selection toggle (suppressed right after pinch-zoom)
   const handleParagraphToggle = useCallback((block: ParagraphBlock, pageNumber: number) => {
+    if (isPinchingRef.current || Date.now() - lastPinchEndTimeRef.current < 450) {
+      return;
+    }
     setRegionSelection(null);
     const globalId = `${pageNumber}:${block.id}`;
     setSelectedParagraphs((prev) => {

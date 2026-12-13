@@ -62,10 +62,17 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [isInView, setIsInView] = useState(pageNumber <= 2);
-  const [pageSize, setPageSize] = useState<{ width: number; height: number }>({
-    width: Math.round(595 * scale),
-    height: Math.round(842 * scale),
+  const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({
+    width: 595,
+    height: 842,
   });
+  const pageSize = useMemo(
+    () => ({
+      width: Math.floor(baseSize.width * scale),
+      height: Math.floor(baseSize.height * scale),
+    }),
+    [baseSize.width, baseSize.height, scale]
+  );
   const [words, setWords] = useState<WordBox[]>([]);
   const [paragraphs, setParagraphs] = useState<ParagraphBlock[]>([]);
   const [textSource, setTextSource] = useState<'pdf' | 'ocr'>('pdf');
@@ -86,7 +93,6 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
   const lastOcrTokenRef = useRef(forceOcrToken);
   const activeRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const textLoadedRef = useRef(false);
-  const baseSizeRef = useRef<{ width: number; height: number }>({ width: 595, height: 842 });
 
   // Reset textLoaded cache if book or page changes
   useEffect(() => {
@@ -127,15 +133,6 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
       visibleObserver.disconnect();
     };
   }, [pageNumber, onVisible]);
-
-  // Update page container dimensions immediately when scale changes (smooth pinch-zoom)
-  useEffect(() => {
-    const base = baseSizeRef.current;
-    setPageSize({
-      width: Math.floor(base.width * scale),
-      height: Math.floor(base.height * scale),
-    });
-  }, [scale]);
 
   const executeOcr = useCallback(async () => {
     setOcrStatus('running');
@@ -197,34 +194,54 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
         if (cancelled) return;
 
         const viewport = page.getViewport({ scale });
-        baseSizeRef.current = {
-          width: viewport.width / scale,
-          height: viewport.height / scale,
-        };
+        const unscaledW = viewport.width / scale;
+        const unscaledH = viewport.height / scale;
+        setBaseSize((prev) =>
+          Math.abs(prev.width - unscaledW) > 0.5 || Math.abs(prev.height - unscaledH) > 0.5
+            ? { width: unscaledW, height: unscaledH }
+            : prev
+        );
         const width = Math.floor(viewport.width);
         const height = Math.floor(viewport.height);
-        setPageSize({ width, height });
 
         const targetCanvas = canvasRef.current;
         if (!targetCanvas || cancelled) return;
 
+        // Render into an offscreen canvas first so the visible page never flashes blank while zooming
         const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-        targetCanvas.width = Math.floor(width * dpr);
-        targetCanvas.height = Math.floor(height * dpr);
-        const ctx = targetCanvas.getContext('2d');
-        if (!ctx || cancelled) return;
+        const offscreen = document.createElement('canvas');
+        offscreen.width = Math.floor(width * dpr);
+        offscreen.height = Math.floor(height * dpr);
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx || cancelled) return;
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, width, height);
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.clearRect(0, 0, width, height);
 
-        const task = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport });
+        const task = page.render({ canvas: offscreen, canvasContext: offCtx, viewport });
         activeRenderTaskRef.current = task;
         await task.promise;
 
         if (activeRenderTaskRef.current === task) {
           activeRenderTaskRef.current = null;
         }
-        if (!cancelled) setRendered(true);
+        if (cancelled) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+          return;
+        }
+
+        targetCanvas.width = offscreen.width;
+        targetCanvas.height = offscreen.height;
+        const targetCtx = targetCanvas.getContext('2d');
+        if (targetCtx) {
+          targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+          targetCtx.drawImage(offscreen, 0, 0);
+        }
+        offscreen.width = 0;
+        offscreen.height = 0;
+
+        setRendered(true);
       } catch (err) {
         const name = (err as { name?: string })?.name;
         if (name !== 'RenderingCancelledException' && !cancelled) {
