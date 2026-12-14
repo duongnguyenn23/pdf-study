@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Loader2, Square, Volume2, X } from 'lucide-react';
-import { speakEnglish, stopSpeaking, translateToVietnamese } from '../services/dictionary';
+import { Check, Copy, Loader2, RotateCcw, Square, Volume2, X } from 'lucide-react';
+import { speakEnglish, stopSpeaking, translateTextDetailed } from '../services/dictionary';
 
 interface SelectionToolbarProps {
   text: string;
@@ -15,18 +15,25 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [copiedTranslation, setCopiedTranslation] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [translationState, setTranslationState] = useState<{
     source: string;
     result: string;
+    error?: string;
+    attempt: number;
   } | null>(null);
   const [speaking, setSpeaking] = useState(false);
 
   const trimmedText = text.trim();
-  const translatedText =
-    translationState && translationState.source === trimmedText
-      ? translationState.result
+  const activeTranslation =
+    translationState &&
+    translationState.source === trimmedText &&
+    translationState.attempt === retryNonce
+      ? translationState
       : null;
-  const translating = Boolean(trimmedText) && translatedText === null;
+  const translatedText = activeTranslation?.result || null;
+  const translationError = activeTranslation?.error || null;
+  const translating = Boolean(trimmedText) && !activeTranslation;
 
   // Stop audio and auto-translate whenever selected text changes
   useEffect(() => {
@@ -36,12 +43,14 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
 
     const timer = window.setTimeout(async () => {
       try {
-        const res = await translateToVietnamese(trimmedText);
+        const res = await translateTextDetailed(trimmedText);
         if (!cancelled) {
           setCopiedTranslation(false);
           setTranslationState({
             source: trimmedText,
-            result: res || 'Không thể dịch đoạn này lúc này.',
+            result: res.text,
+            error: res.text ? undefined : res.error || 'Không thể dịch đoạn này lúc này. Vui lòng thử lại.',
+            attempt: retryNonce,
           });
         }
       } catch {
@@ -49,11 +58,13 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
           setCopiedTranslation(false);
           setTranslationState({
             source: trimmedText,
-            result: 'Không thể dịch đoạn này lúc này.',
+            result: '',
+            error: 'Không thể dịch đoạn này lúc này. Vui lòng thử lại.',
+            attempt: retryNonce,
           });
         }
       }
-    }, 120);
+    }, 450);
 
     return () => {
       cancelled = true;
@@ -61,7 +72,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       stopSpeaking();
       setSpeaking(false);
     };
-  }, [trimmedText]);
+  }, [trimmedText, retryNonce]);
 
   if (!trimmedText) return null;
 
@@ -100,7 +111,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,540px)] flex flex-col gap-2"
     >
       {/* Auto-translated preview card */}
-      {(translating || translatedText) && (
+      {(translating || translatedText || translationError) && (
         <div className="ipad-glass rounded-2xl p-3.5 shadow-2xl text-zinc-100 max-h-52 overflow-y-auto">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
@@ -128,6 +139,20 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
             <div className="flex items-center gap-2 text-xs text-zinc-300 py-1">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
               <span>Đang dịch sang tiếng Việt...</span>
+            </div>
+          ) : translationError ? (
+            <div className="flex items-center justify-between gap-3 py-0.5">
+              <p className="text-xs leading-relaxed text-amber-300">
+                {translationError}
+              </p>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Thử lại</span>
+              </button>
             </div>
           ) : (
             <p className="text-sm leading-relaxed text-zinc-100 whitespace-pre-wrap">

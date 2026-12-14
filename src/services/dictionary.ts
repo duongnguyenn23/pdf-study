@@ -3,6 +3,13 @@ import type { DictionaryMeaning, DictionaryResult } from '../types';
 const dictCache = new Map<string, DictionaryResult>();
 const translateCache = new Map<string, string>();
 
+const MAX_CHUNK_CHARS = 450;
+
+export interface TranslationResult {
+  text: string;
+  error?: string;
+}
+
 /** Clean a tapped token to extract a word (strips surrounding punctuation) */
 export function cleanWord(raw: string): string {
   return raw
@@ -11,56 +18,225 @@ export function cleanWord(raw: string): string {
     .replace(/^'+|'+$/g, '');
 }
 
-/** Translate English text (word or paragraph) to Vietnamese */
-export async function translateToVietnamese(text: string): Promise<string> {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-  const cacheKey = trimmed.toLowerCase();
-  const cached = translateCache.get(cacheKey);
-  if (cached) return cached;
+function splitIntoChunks(paragraph: string, maxLen = MAX_CHUNK_CHARS): string[] {
+  const trimmed = paragraph.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxLen) return [trimmed];
 
-  // Primary: Google Translate free gtx endpoint
-  try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=${encodeURIComponent(
-      trimmed
-    )}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && Array.isArray(data[0])) {
-        const translated = data[0]
-          .map((seg: unknown) => (Array.isArray(seg) ? String(seg[0] ?? '') : ''))
-          .join('')
-          .trim();
-        if (translated) {
-          translateCache.set(cacheKey, translated);
-          return translated;
+  const sentences = trimmed.split(/(?<=[.!?])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushWordSplit = (longText: string) => {
+    const words = longText.split(/\s+/);
+    let buf = '';
+    for (const w of words) {
+      if (w.length > maxLen) {
+        if (buf) {
+          chunks.push(buf);
+          buf = '';
         }
+        for (let i = 0; i < w.length; i += maxLen) {
+          chunks.push(w.slice(i, i + maxLen));
+        }
+        continue;
+      }
+      const next = buf ? `${buf} ${w}` : w;
+      if (next.length > maxLen) {
+        if (buf) chunks.push(buf);
+        buf = w;
+      } else {
+        buf = next;
       }
     }
-  } catch {
-    // fall through to backup
+    if (buf) chunks.push(buf);
+  };
+
+  for (const sentence of sentences) {
+    if (sentence.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      pushWordSplit(sentence);
+      continue;
+    }
+    const next = current ? `${current} ${sentence}` : sentence;
+    if (next.length > maxLen) {
+      if (current) chunks.push(current);
+      current = sentence;
+    } else {
+      current = next;
+    }
+  }
+  if (current) chunks.push(current);
+
+  return chunks;
+}
+
+async function translateSingleChunk(
+  chunk: string
+): Promise<{ text: string; rateLimited: boolean }> {
+  const trimmed = chunk.trim();
+  if (!trimmed) return { text: '', rateLimited: false };
+
+  const cacheKey = trimmed.toLowerCase();
+  const cached = translateCache.get(cacheKey);
+  if (cached) return { text: cached, rateLimited: false };
+
+  let rateLimited = false;
+
+  // Primary: Google Translate free gtx endpoint (retry once if 429)
+  const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=${encodeURIComponent(
+    trimmed
+  )}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(gtxUrl);
+      if (res.status === 429) {
+        rateLimited = true;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        break;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && Array.isArray(data[0])) {
+          const translated = data[0]
+            .map((seg: unknown) => (Array.isArray(seg) ? String(seg[0] ?? '') : ''))
+            .join('')
+            .trim();
+          if (translated) {
+            translateCache.set(cacheKey, translated);
+            return { text: translated, rateLimited: false };
+          }
+        }
+      }
+      break;
+    } catch {
+      break;
+    }
   }
 
-  // Fallback: MyMemory API
+  // Fallback: MyMemory API (strictly validate quota/warning responses)
   try {
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      trimmed.slice(0, 480)
+      trimmed.slice(0, MAX_CHUNK_CHARS)
     )}&langpair=en|vi`;
     const res = await fetch(url);
-    if (res.ok) {
+    if (res.status === 429) {
+      rateLimited = true;
+    } else if (res.ok) {
       const data = await res.json();
+      const status = Number(data?.responseStatus ?? 200);
       const translated = data?.responseData?.translatedText;
-      if (translated && typeof translated === 'string') {
-        translateCache.set(cacheKey, translated);
-        return translated;
+      if (status === 429) {
+        rateLimited = true;
+      } else if (
+        status === 200 &&
+        translated &&
+        typeof translated === 'string' &&
+        !translated.toUpperCase().includes('MYMEMORY WARNING')
+      ) {
+        const clean = translated.trim();
+        if (clean) {
+          translateCache.set(cacheKey, clean);
+          return { text: clean, rateLimited: false };
+        }
       }
     }
   } catch {
     // ignore
   }
 
-  return '';
+  return { text: '', rateLimited };
+}
+
+/** Translate English text (word or paragraphs) to Vietnamese with per-paragraph cache, chunking, and error details */
+export async function translateTextDetailed(text: string): Promise<TranslationResult> {
+  const trimmed = text.trim();
+  if (!trimmed) return { text: '' };
+
+  const fullKey = trimmed.toLowerCase();
+  const fullCached = translateCache.get(fullKey);
+  if (fullCached) return { text: fullCached };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      text: '',
+      error: 'Không có kết nối mạng. Vui lòng kiểm tra Wi-Fi / 4G rồi thử lại.',
+    };
+  }
+
+  const paragraphs = trimmed.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const translatedParagraphs: string[] = [];
+  let anyRateLimited = false;
+  let uncachedNetworkCalls = 0;
+
+  for (const para of paragraphs) {
+    const paraKey = para.toLowerCase();
+    const paraCached = translateCache.get(paraKey);
+    if (paraCached) {
+      translatedParagraphs.push(paraCached);
+      continue;
+    }
+
+    const chunks = splitIntoChunks(para, MAX_CHUNK_CHARS);
+    const translatedChunks: string[] = [];
+
+    for (const chunk of chunks) {
+      const chunkKey = chunk.toLowerCase();
+      const chunkCached = translateCache.get(chunkKey);
+      if (chunkCached) {
+        translatedChunks.push(chunkCached);
+        continue;
+      }
+
+      if (uncachedNetworkCalls > 0) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      uncachedNetworkCalls++;
+
+      const res = await translateSingleChunk(chunk);
+      if (!res.text) {
+        if (res.rateLimited) anyRateLimited = true;
+        return {
+          text: '',
+          error: anyRateLimited
+            ? 'Dịch vụ dịch đang bị giới hạn tốc độ (quá nhiều yêu cầu). Vui lòng đợi vài giây rồi bấm Thử lại.'
+            : 'Không thể dịch đoạn này lúc này. Vui lòng thử lại.',
+        };
+      }
+      translatedChunks.push(res.text);
+    }
+
+    const joinedPara = translatedChunks.join(' ').trim();
+    if (joinedPara) {
+      translateCache.set(paraKey, joinedPara);
+      translatedParagraphs.push(joinedPara);
+    }
+  }
+
+  const finalResult = translatedParagraphs.join('\n\n').trim();
+  if (!finalResult) {
+    return {
+      text: '',
+      error: anyRateLimited
+        ? 'Dịch vụ dịch đang bị giới hạn tốc độ (quá nhiều yêu cầu). Vui lòng đợi vài giây rồi bấm Thử lại.'
+        : 'Không thể dịch đoạn này lúc này. Vui lòng thử lại.',
+    };
+  }
+
+  translateCache.set(fullKey, finalResult);
+  return { text: finalResult };
+}
+
+/** Translate English text (word or paragraph) to Vietnamese */
+export async function translateToVietnamese(text: string): Promise<string> {
+  const res = await translateTextDetailed(text);
+  return res.text;
 }
 
 /** Lookup English word: IPA phonetics, audio, English meanings + Vietnamese translation */
