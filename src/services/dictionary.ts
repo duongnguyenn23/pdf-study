@@ -2,8 +2,10 @@ import type { DictionaryMeaning, DictionaryResult } from '../types';
 
 const dictCache = new Map<string, DictionaryResult>();
 const translateCache = new Map<string, string>();
+const providerBlockedUntil = new Map<string, number>();
 
 const MAX_CHUNK_CHARS = 450;
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
 
 export interface TranslationResult {
   text: string;
@@ -74,6 +76,15 @@ function splitIntoChunks(paragraph: string, maxLen = MAX_CHUNK_CHARS): string[] 
   return chunks;
 }
 
+function isProviderAvailable(name: string): boolean {
+  const blockedUntil = providerBlockedUntil.get(name) ?? 0;
+  return Date.now() >= blockedUntil;
+}
+
+function markProviderRateLimited(name: string): void {
+  providerBlockedUntil.set(name, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+}
+
 async function translateSingleChunk(
   chunk: string
 ): Promise<{ text: string; rateLimited: boolean }> {
@@ -86,22 +97,50 @@ async function translateSingleChunk(
 
   let rateLimited = false;
 
-  // Primary: Google Translate free gtx endpoint (retry once if 429)
-  const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=${encodeURIComponent(
-    trimmed
-  )}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 1. Primary: Google Translate dict-chrome-ex endpoint (more resilient against gtx 429)
+  if (isProviderAvailable('clients5')) {
     try {
+      const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=vi&q=${encodeURIComponent(
+        trimmed
+      )}`;
+      const res = await fetch(url);
+      if (res.status === 429) {
+        rateLimited = true;
+        markProviderRateLimited('clients5');
+      } else if (res.ok) {
+        const data = await res.json();
+        let translated = '';
+        if (Array.isArray(data)) {
+          translated = data
+            .map((item: unknown) => {
+              if (typeof item === 'string') return item;
+              if (Array.isArray(item) && typeof item[0] === 'string') return item[0];
+              return '';
+            })
+            .join(' ')
+            .trim();
+        }
+        if (translated) {
+          translateCache.set(cacheKey, translated);
+          return { text: translated, rateLimited: false };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Secondary: Google Translate gtx endpoint
+  if (isProviderAvailable('gtx')) {
+    try {
+      const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=${encodeURIComponent(
+        trimmed
+      )}`;
       const res = await fetch(gtxUrl);
       if (res.status === 429) {
         rateLimited = true;
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 600));
-          continue;
-        }
-        break;
-      }
-      if (res.ok) {
+        markProviderRateLimited('gtx');
+      } else if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && Array.isArray(data[0])) {
           const translated = data[0]
@@ -114,41 +153,44 @@ async function translateSingleChunk(
           }
         }
       }
-      break;
     } catch {
-      break;
+      // fall through
     }
   }
 
-  // Fallback: MyMemory API (strictly validate quota/warning responses)
-  try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      trimmed.slice(0, MAX_CHUNK_CHARS)
-    )}&langpair=en|vi`;
-    const res = await fetch(url);
-    if (res.status === 429) {
-      rateLimited = true;
-    } else if (res.ok) {
-      const data = await res.json();
-      const status = Number(data?.responseStatus ?? 200);
-      const translated = data?.responseData?.translatedText;
-      if (status === 429) {
+  // 3. Tertiary: MyMemory API
+  if (isProviderAvailable('mymemory')) {
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+        trimmed.slice(0, MAX_CHUNK_CHARS)
+      )}&langpair=en|vi`;
+      const res = await fetch(url);
+      if (res.status === 429) {
         rateLimited = true;
-      } else if (
-        status === 200 &&
-        translated &&
-        typeof translated === 'string' &&
-        !translated.toUpperCase().includes('MYMEMORY WARNING')
-      ) {
-        const clean = translated.trim();
-        if (clean) {
-          translateCache.set(cacheKey, clean);
-          return { text: clean, rateLimited: false };
+        markProviderRateLimited('mymemory');
+      } else if (res.ok) {
+        const data = await res.json();
+        const status = Number(data?.responseStatus ?? 200);
+        const translated = data?.responseData?.translatedText;
+        if (status === 429 || data?.quotaFinished === true) {
+          rateLimited = true;
+          markProviderRateLimited('mymemory');
+        } else if (
+          status === 200 &&
+          translated &&
+          typeof translated === 'string' &&
+          !translated.toUpperCase().includes('MYMEMORY WARNING')
+        ) {
+          const clean = translated.trim();
+          if (clean) {
+            translateCache.set(cacheKey, clean);
+            return { text: clean, rateLimited: false };
+          }
         }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   return { text: '', rateLimited };
