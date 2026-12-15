@@ -9,7 +9,6 @@ interface AnnotationCanvasProps {
   color: string;
   strokeWidthPx: number;
   isDrawMode: boolean;
-  applePencilOnly: boolean;
   onAddStroke: (stroke: Stroke) => void;
   onEraseStroke: (strokeId: string) => void;
 }
@@ -113,7 +112,6 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   color,
   strokeWidthPx,
   isDrawMode,
-  applePencilOnly,
   onAddStroke,
   onEraseStroke,
 }) => {
@@ -158,6 +156,30 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     };
   }, [strokes, width, height, isDrawMode]);
 
+  // Prevent iPadOS Safari from scrolling when dragging Apple Pencil (touchType === 'stylus'),
+  // while keeping finger/palm touch scrolling and pinch-zoom completely unaffected.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !isDrawMode) return;
+
+    const preventStylusScroll = (e: TouchEvent) => {
+      for (let i = 0; i < e.touches.length; i++) {
+        const touch = e.touches[i] as Touch & { touchType?: string };
+        if (touch.touchType === 'stylus') {
+          e.preventDefault();
+          return;
+        }
+      }
+    };
+
+    canvas.addEventListener('touchstart', preventStylusScroll, { passive: false });
+    canvas.addEventListener('touchmove', preventStylusScroll, { passive: false });
+    return () => {
+      canvas.removeEventListener('touchstart', preventStylusScroll);
+      canvas.removeEventListener('touchmove', preventStylusScroll);
+    };
+  }, [isDrawMode]);
+
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): StrokePoint => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
@@ -168,35 +190,16 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   };
 
   const shouldAcceptPointer = (e: React.PointerEvent<HTMLCanvasElement>): boolean => {
-    // Always allow Apple Pencil / stylus when in draw mode
-    if (e.pointerType === 'pen') return true;
+    // Always reject touch (finger / palm) so accidental hand touches never draw
+    if (e.pointerType === 'touch') return false;
     if (!isDrawMode) return false;
-    // Palm rejection: if Apple Pencil Only is enabled, ignore finger touches so fingers can scroll!
-    if (applePencilOnly && e.pointerType === 'touch') return false;
-    return true;
+    // Accept Apple Pencil / stylus and desktop mouse
+    return e.pointerType === 'pen' || e.pointerType === 'mouse';
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!shouldAcceptPointer(e)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if (e.pointerType === 'touch' && !e.isPrimary) {
-      // Second finger arrived (e.g. pinch-to-zoom): cancel any accidental 1-finger stroke
-      if (activePointerIdRef.current !== null && activeStrokeRef.current) {
-        activePointerIdRef.current = null;
-        activeStrokeRef.current = null;
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext('2d');
-        if (ctx) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, width, height);
-          for (const stroke of strokes) {
-            drawStrokeOnCtx(ctx, stroke, width, height);
-          }
-        }
-      }
-      return;
-    }
 
     e.preventDefault();
     e.stopPropagation();
@@ -291,7 +294,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       style={{
         width,
         height,
-        touchAction: interactive && !applePencilOnly ? 'none' : 'pan-x pan-y',
+        touchAction: 'pan-x pan-y',
         pointerEvents: interactive ? 'auto' : 'none',
         cursor:
           interactive

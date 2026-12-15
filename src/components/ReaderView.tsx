@@ -112,7 +112,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [penTool, setPenTool] = useState<PenToolType>('pen');
   const [penColor, setPenColor] = useState<string>('#ef4444');
   const [penWidth, setPenWidth] = useState<number>(3);
-  const [applePencilOnly, setApplePencilOnly] = useState<boolean>(false);
 
   const initialPageRef = useRef(book.currentPage);
   const scaleRef = useRef(scale);
@@ -814,7 +813,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   penTool={penTool}
                   penColor={penColor}
                   penWidth={penWidth}
-                  applePencilOnly={applePencilOnly}
                   forceOcrToken={forceOcrTokens[pageNum] || 0}
                   onWordTap={handleWordTap}
                   onParagraphToggle={handleParagraphToggle}
@@ -870,19 +868,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         />
       )}
 
-      {/* Apple Pencil Floating Bottom Dock */}
+      {/* Apple Pencil Floating Dock (collapsible & dockable to any edge) */}
       {mode === 'draw' && (
         <PencilDock
           activeTool={penTool}
           color={penColor}
           strokeWidth={penWidth}
-          applePencilOnly={applePencilOnly}
           canUndo={(annotations[currentPage]?.length || 0) > 0}
           canRedo={(redoStacks[currentPage]?.length || 0) > 0}
           onSelectTool={setPenTool}
           onSelectColor={setPenColor}
           onChangeWidth={setPenWidth}
-          onToggleApplePencilOnly={() => setApplePencilOnly((v) => !v)}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onClearPage={handleClearCurrentPage}

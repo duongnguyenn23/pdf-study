@@ -25,7 +25,6 @@ interface PdfPageProps {
   penTool: PenToolType;
   penColor: string;
   penWidth: number;
-  applePencilOnly: boolean;
   forceOcrToken: number;
   onWordTap: (word: string, wordId: string, rect: DOMRect, pageNumber: number) => void;
   onParagraphToggle: (block: ParagraphBlock, pageNumber: number) => void;
@@ -48,7 +47,6 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
   penTool,
   penColor,
   penWidth,
-  applePencilOnly,
   forceOcrToken,
   onWordTap,
   onParagraphToggle,
@@ -585,7 +583,6 @@ const PdfPageInner: React.FC<PdfPageProps> = ({
           color={penColor}
           strokeWidthPx={penWidth}
           isDrawMode={mode === 'draw'}
-          applePencilOnly={applePencilOnly}
           onAddStroke={(stroke) => onAddStroke(pageNumber, stroke)}
           onEraseStroke={(strokeId) => onEraseStroke(pageNumber, strokeId)}
         />
